@@ -78,6 +78,9 @@ export function createVADStates(vad: BaseVAD, vadAudioWorkletUrl: string, option
 
     try {
       if (!workletInitialized) {
+        if (audioContext.state === 'suspended') {
+          await audioContext.resume()
+        }
         await audioContext.audioWorklet.addModule(vadAudioWorkletUrl)
         workletInitialized = true
       }

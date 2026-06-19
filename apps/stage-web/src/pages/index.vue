@@ -68,28 +68,33 @@ const {
 let stopOnStopRecord: (() => void) | undefined
 
 async function startAudioInteraction() {
+  // Register hook before initVAD so it works even if VAD init is slow
+  stopOnStopRecord = onStopRecord(async (recording) => {
+    console.log('[STT] onStopRecord fired, recording size:', recording?.size)
+    const text = await transcribeForRecording(recording)
+    console.log('[STT] transcribeForRecording result:', text)
+    if (!text || !text.trim())
+      return
+
+    try {
+      const provider = await providersStore.getProviderInstance(activeChatProvider.value)
+      if (!provider || !activeChatModel.value)
+        return
+
+      await chatStore.ingest(text, { model: activeChatModel.value, chatProvider: provider as ChatProvider })
+    }
+    catch (err) {
+      console.error('Failed to send chat from voice:', err)
+    }
+  })
+
   try {
+    console.log('[STT] startAudioInteraction: initVAD...')
     await initVAD()
     if (stream.value)
       await startVAD(stream.value)
 
-    // Hook once
-    stopOnStopRecord = onStopRecord(async (recording) => {
-      const text = await transcribeForRecording(recording)
-      if (!text || !text.trim())
-        return
-
-      try {
-        const provider = await providersStore.getProviderInstance(activeChatProvider.value)
-        if (!provider || !activeChatModel.value)
-          return
-
-        await chatStore.ingest(text, { model: activeChatModel.value, chatProvider: provider as ChatProvider })
-      }
-      catch (err) {
-        console.error('Failed to send chat from voice:', err)
-      }
-    })
+    console.log('[STT] VAD started')
   }
   catch (e) {
     console.error('Audio interaction init failed:', e)
@@ -103,6 +108,7 @@ async function handleSpeechStart() {
     return
   }
 
+  console.log('[STT] handleSpeechStart → startRecord()')
   startRecord()
 }
 
@@ -112,6 +118,7 @@ async function handleSpeechEnd() {
     return
   }
 
+  console.log('[STT] handleSpeechEnd → stopRecord()')
   stopRecord()
 }
 

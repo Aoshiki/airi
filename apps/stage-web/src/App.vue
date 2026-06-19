@@ -20,9 +20,15 @@ import { toast, Toaster } from 'vue-sonner'
 
 import PerformanceOverlay from './components/Devtools/PerformanceOverlay.vue'
 
+import { useSettingsSync } from '@proj-airi/stage-ui/composables/use-settings-sync'
+
 import { usePWAStore } from './stores/pwa'
 
 usePWAStore()
+
+const { isAuthenticated, pullSettings, pushSettings, loginWithWebApp } = useSettingsSync()
+
+let syncPushInterval: ReturnType<typeof setInterval> | undefined
 
 const contextBridgeStore = useContextBridgeStore()
 const i18n = useI18n()
@@ -80,6 +86,69 @@ watch(settings.themeColorsHueDynamic, () => {
   document.documentElement.classList.toggle('dynamic-hue', settings.themeColorsHueDynamic.value)
 }, { immediate: true })
 
+// Auto-login via Telegram Mini App + pull settings once per session
+onMounted(async () => {
+  // If opened inside Telegram Mini App, auto-login (overrides any existing session)
+  const tgInitData = (window as any).Telegram?.WebApp?.initData
+  if (tgInitData) {
+    await loginWithWebApp().catch(() => {})
+  }
+  else {
+    // Regular browser: sync token may exist but auth/v1/token may have been cleared
+    // by clearAllAuthState(). Re-bridge them so chat WS can connect.
+    const syncToken = localStorage.getItem('airi:sync:token')
+    if (syncToken && !localStorage.getItem('auth/v1/token')) {
+      try {
+        const syncUser = JSON.parse(localStorage.getItem('airi:sync:user') || 'null')
+        if (syncUser?.telegram_id) {
+          const now = new Date().toISOString()
+          const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()
+          localStorage.setItem('auth/v1/token', syncToken)
+          localStorage.setItem('auth/v1/user', JSON.stringify({
+            id: String(syncUser.telegram_id),
+            name: syncUser.first_name,
+            email: '',
+            emailVerified: false,
+            image: syncUser.photo_url ?? null,
+            createdAt: now,
+            updatedAt: now,
+          }))
+          localStorage.setItem('auth/v1/session', JSON.stringify({
+            id: `tg-${syncUser.telegram_id}`,
+            userId: String(syncUser.telegram_id),
+            token: syncToken,
+            createdAt: now,
+            updatedAt: now,
+            expiresAt,
+          }))
+        }
+      }
+      catch {}
+    }
+  }
+
+  const PULLED_KEY = 'airi:sync:pulled'
+  if (isAuthenticated.value && !localStorage.getItem(PULLED_KEY)) {
+    localStorage.setItem(PULLED_KEY, '1')
+    const ok = await pullSettings().catch(() => false)
+    if (ok)
+      window.location.reload()
+  }
+})
+
+// Start/stop push interval whenever auth state changes
+watch(isAuthenticated, (authed) => {
+  if (authed && !syncPushInterval) {
+    syncPushInterval = setInterval(() => {
+      pushSettings().catch(() => {})
+    }, 3 * 60 * 1000)
+  }
+  else if (!authed && syncPushInterval) {
+    clearInterval(syncPushInterval)
+    syncPushInterval = undefined
+  }
+}, { immediate: true })
+
 // Initialize first-time setup check when app mounts
 onMounted(async () => {
   analyticsStore.initialize()
@@ -105,6 +174,8 @@ onMounted(async () => {
 
 onUnmounted(() => {
   contextBridgeStore.dispose()
+  if (syncPushInterval)
+    clearInterval(syncPushInterval)
 })
 
 // Handle first-time setup events
